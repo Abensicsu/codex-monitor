@@ -62,6 +62,8 @@ def desktop():
                 all(type(value) is int and 0 < value < 32768 for value in size)):
             size = default
         width, height = (max(low, value) for low, value in zip(minimum, size))
+        if mode == "compact":
+            height = minimum[1]
         root.minsize(*minimum)
         root.geometry(f"{width}x{height}")
 
@@ -70,9 +72,27 @@ def desktop():
     toolbar = ttk.Frame(root, padding=(12, 6))
     toolbar.pack(fill="x")
     compact = tk.BooleanVar()
-    pinned = tk.BooleanVar()
-    phase_filter = None
-    unread_only = False
+    # Store the pin separately so closing an older window cannot undo a later toggle.
+    pin_file = settings_dir / "always-on-top.json"
+    try:
+        saved_pin = json.loads(pin_file.read_text(encoding="utf8")) is True
+    except (OSError, ValueError):
+        saved_pin = False
+    pinned = tk.BooleanVar(value=saved_pin)
+    root.attributes("-topmost", saved_pin)
+
+    def change_pin():
+        enabled = pinned.get()
+        root.attributes("-topmost", enabled)
+        try:
+            settings_dir.mkdir(parents=True, exist_ok=True)
+            tmp = settings_dir / f"always-on-top-{os.getpid()}.tmp"
+            tmp.write_text(json.dumps(enabled), encoding="utf8")
+            tmp.replace(pin_file)
+        except OSError as error:
+            messagebox.showwarning("Always on top", f"Could not save this setting for next time.\n{error}", parent=root)
+
+    active_counter = None
     palette = {
         "busy": ("Busy", "#fff0dd", "#854800"),
         "recent": ("Running", "#def2e9", "#195d48"),
@@ -108,12 +128,18 @@ def desktop():
             expanded_state = root.state()
             root.state("normal")
             frame.pack_forget()
+            toolbar.configure(padding=(8, 2))
+            for button in counter_buttons.values():
+                button.configure(pady=1)
             toolbar.update_idletasks()
             minimum = (controls.winfo_reqwidth() + counters.winfo_reqwidth() + exit_button.winfo_reqwidth() + 32,
-                       max(controls.winfo_reqheight(), counters.winfo_reqheight(), exit_button.winfo_reqheight()) + 12)
+                       max(controls.winfo_reqheight(), counters.winfo_reqheight(), exit_button.winfo_reqheight()) + 4)
             restore_size("compact", minimum, minimum)
         else:
             remember_size("compact")
+            toolbar.configure(padding=(12, 6))
+            for button in counter_buttons.values():
+                button.configure(pady=4)
             root.state("normal")
             frame.pack(fill="both", expand=True)
             restore_size("full", (680, 360), (1080, 590))
@@ -125,11 +151,8 @@ def desktop():
         toggle_compact()
 
     def select_counter(key):
-        nonlocal phase_filter, unread_only
-        if key == "unread":
-            unread_only = not unread_only
-        else:
-            phase_filter = None if phase_filter == key else key
+        nonlocal active_counter
+        active_counter = None if active_counter == key else key
         if compact.get():
             change_mode()
         draw()
@@ -168,7 +191,7 @@ def desktop():
     for surface in (controls, toolbar):
         surface.bind("<Double-1>", lambda _: change_mode())
     ttk.Checkbutton(controls, text="Always on top", variable=pinned,
-                    command=lambda: root.attributes("-topmost", pinned.get())).pack(side="left", padx=12)
+                    command=change_pin).pack(side="left", padx=12)
     counters = ttk.Frame(toolbar)
     counters.grid(row=0, column=1, sticky="ew")
     for key, (label, tint, ink) in palette.items():
@@ -263,14 +286,14 @@ def desktop():
     rows = []
 
     def draw(*_):
-        nonlocal project, unread_only
+        nonlocal project, active_counter
         totals = Counter(row["phase"] for row in rows)
         totals["unread"] = sum(row.get("unread") is True for row in rows)
         receipt_available = not rows or any(row.get("unread") is not None for row in rows)
-        if not receipt_available:
-            unread_only = False
+        if not receipt_available and active_counter == "unread":
+            active_counter = None
         for key, (label, tint, ink) in palette.items():
-            selected_filter = unread_only if key == "unread" else phase_filter == key
+            selected_filter = active_counter == key
             available = key != "unread" or receipt_available
             count = totals[key] if available else "—"
             counter_buttons[key].configure(text=f"{label}  {count}", bg=ink if selected_filter else tint,
@@ -280,10 +303,10 @@ def desktop():
         selected = tree.selection()
         offset = tree.yview()[0]
         matches = matching(rows, None, interval, search.get())
-        if phase_filter:
-            matches = [row for row in matches if row["phase"] == phase_filter]
-        if unread_only:
+        if active_counter == "unread":
             matches = [row for row in matches if row.get("unread")]
+        elif active_counter:
+            matches = [row for row in matches if row["phase"] == active_counter]
         counts = Counter(row["project"] for row in matches)
         if project not in counts:
             project = None

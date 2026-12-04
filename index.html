@@ -34,5 +34,8 @@ async function refresh(){try{const res=await fetch('/api/chats');if(!res.ok)thro
  chats=await res.json();const selected=el('project').value;const names=[...new Set(chats.map(c=>c.project))].sort();
  el('project').replaceChildren(new Option('All projects',''),...names.map(n=>new Option(n,n)));if(names.includes(selected))el('project').value=selected;
  draw();el('sync').textContent='Updated '+new Date().toLocaleTimeString()}catch{el('sync').textContent='Update failed · retrying'}finally{setTimeout(refresh,5000)}}
-el('search').oninput=draw;el('project').onchange=draw;el('unread').onchange=draw;el('feedback').onchange=draw;refresh()
+el('search').oninput=draw;el('project').onchange=draw;for(const [key,other] of [['unread','feedback'],['feedback','unread']]){
+ el(key).onchange=()=>{if(el(key).checked)el(other).checked=false;draw()}
+}
+refresh()
 </script></html>

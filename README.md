@@ -16,7 +16,7 @@ To create a **Codex Monitor** shortcut on your desktop, run `.\Install-Shortcut.
 
 ## Using the monitor
 
-- Click **Busy**, **Running**, **Finished**, or **Awaiting feedback** to filter by activity. **Unread** combines with any of them. Project buttons, time ranges, and search narrow the list further.
+- Click **Busy**, **Running**, **Finished**, or **Awaiting feedback** to filter by activity. Selecting another counter, including **Unread**, replaces the current selection. Click the active counter again to clear it. Project buttons, time ranges, and search narrow the list further.
 - Double-click a chat to open it in Codex. With **Always on top** enabled, opening a chat also collapses the dashboard.
 - Drag the dotted grip to move the window or an edge to resize. The **×** button saves the dimensions for full and compact views and exits the monitor.
 - Select a chat to mark it as read or archive it through the installed Codex app-server. Archiving retains the transcript.

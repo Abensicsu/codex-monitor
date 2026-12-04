@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Codex Monitor</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f6f6f1;color:#212d29;font:16px 'Segoe UI',sans-serif}main{max-width:1500px;margin:auto;padding:42px clamp(16px,4vw,66px)}header,nav,.row{display:flex;align-items:center;justify-content:space-between;gap:12px}header{border-bottom:1px solid #c7cdc6;padding-bottom:22px}h1{font-size:clamp(32px,4vw,56px);letter-spacing:-.055em;margin:0}header span,small,time{color:#54645d;font-size:12px}nav{margin:24px 0;flex-wrap:wrap;justify-content:flex-start}input,select{border:1px solid #bcc7be;background:white;padding:10px 14px;border-radius:7px;font:inherit}input{width:min(320px,100%)}#board{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(285px,100%),1fr));gap:20px}section{border-top:4px solid var(--accent);min-width:0}h2{display:flex;justify-content:space-between;font-size:18px;margin:14px 0}b{font-size:13px;background:#e6ebe4;padding:3px 8px;border-radius:12px}article{background:white;border:1px solid #d5dcd5;border-radius:10px;padding:17px;margin-bottom:10px}h3{margin:10px 0;font-size:17px;line-height:1.35}a{color:inherit;text-decoration:none}a:hover{text-decoration:underline;color:#146b54}p{font-size:14px;color:#54645d;line-height:1.45;margin:8px 0 0}h3,p,small{overflow-wrap:anywhere}.row small{font-weight:600}.row time{white-space:nowrap}footer{margin-top:20px;color:#54645d;font-size:13px}@media(max-width:830px){#board{grid-template-columns:1fr}}
+</style><main><header><h1>Codex Monitor</h1><span id="sync" role="status">Connecting…</span></header>
+<nav aria-label="Filters"><input id="search" type="search" aria-label="Search chats" placeholder="Search chats…"><select id="project" aria-label="Filter by project"><option value="">All projects</option></select><label><input style="width:auto" id="unread" type="checkbox"> <span id="unread-label">Unread</span></label><label><input style="width:auto" id="feedback" type="checkbox"> <span id="feedback-label">Awaiting feedback</span></label></nav><div id="board"></div>
+<footer>Latest 80 local chats plus older unread chats · Recent activity covers the last 10 minutes. Select a chat title to open it in Codex.</footer></main>
+<script>
+const el=id=>document.getElementById(id);
+const groups=[['Awaiting feedback','#ad7100','waiting'],['Recent activity','#268069','recent busy'],['Quiet or interrupted','#aa7c38','quiet stopped unknown'],['Finished turns','#6276aa','finished']];
+let chats=[];
+function node(tag,text){const n=document.createElement(tag);n.textContent=text;return n}
+function age(seconds){const m=Math.max(0,Math.floor(seconds/60));return m<1?'just now':m<60?m+'m ago':m<1440?Math.floor(m/60)+'h ago':Math.floor(m/1440)+'d ago'}
+function draw(){
+ const term=el('search').value.trim().toLowerCase();
+ const available=!chats.length||chats.some(c=>typeof c.unread==='boolean');
+ el('unread').disabled=!available;
+ if(!available)el('unread').checked=false;
+ el('unread-label').textContent=available?'Unread ('+chats.filter(c=>c.unread).length+')':'Unread unavailable';
+ el('feedback-label').textContent='Awaiting feedback ('+chats.filter(c=>c.phase==='waiting').length+')';
+ const filtered=chats.filter(c=>(!el('feedback').checked||c.phase==='waiting')&&(!el('unread').checked||c.unread)&&(!el('project').value||c.project===el('project').value)&&(c.title+' '+c.detail+' '+c.project).toLowerCase().includes(term));
+ const sections=groups.map(([name,color,phases])=>{
+ const list=filtered.filter(c=>phases.split(' ').includes(c.phase));
+ const section=node('section','');section.style.setProperty('--accent',color);
+ const heading=node('h2',name);heading.append(node('b',list.length));section.append(heading);
+ for(const c of list){const card=node('article',''),row=node('div','');row.className='row';
+ const t=node('time',age(Date.now()/1000-c.updated));t.title=new Date(c.updated*1000).toLocaleString();
+ row.append(node('small',c.project),t);const title=node('h3',''),link=node('a',(c.unread?'● ':'')+c.title);link.href='codex://threads/'+encodeURIComponent(c.id);title.append(link);card.append(row,title);
+ if(c.detail)card.append(node('p',c.detail));else if(c.phase==='unknown')card.append(node('small','Status unavailable'));
+ section.append(card)}if(!list.length)section.append(node('p','No matching chats'));return section});
+ el('board').replaceChildren(...sections)
+}
+async function refresh(){try{const res=await fetch('/api/chats');if(!res.ok)throw Error();
+ chats=await res.json();const selected=el('project').value;const names=[...new Set(chats.map(c=>c.project))].sort();
+ el('project').replaceChildren(new Option('All projects',''),...names.map(n=>new Option(n,n)));if(names.includes(selected))el('project').value=selected;
+ draw();el('sync').textContent='Updated '+new Date().toLocaleTimeString()}catch{el('sync').textContent='Update failed · retrying'}finally{setTimeout(refresh,5000)}}
+el('search').oninput=draw;el('project').onchange=draw;el('unread').onchange=draw;el('feedback').onchange=draw;refresh()
+</script></html>

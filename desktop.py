@@ -137,6 +137,32 @@ def desktop():
     controls = ttk.Frame(toolbar)
     controls.grid(row=0, column=0, sticky="w")
     toolbar.columnconfigure(1, weight=1)
+    grip = ttk.Label(controls, text="⠿", cursor="fleur", padding=(1, 2, 6, 2))
+    grip.pack(side="left")
+    from ctypes import windll, wintypes
+
+    user32 = windll.user32
+
+    def window_handle():
+        # Tk draws in a child HWND. The surrounding top-level owns the caption.
+        return wintypes.HWND(int(root.wm_frame(), 16))
+
+    def hide_caption():
+        handle = window_handle()
+        style = user32.GetWindowLongW(handle, -16)
+        caption = 0x00C00000  # WS_CAPTION
+        if style & caption:
+            user32.SetWindowLongW(handle, -16, style & ~caption)
+            # Refresh the non-client frame, keeping position, size and z-order.
+            user32.SetWindowPos(handle, None, 0, 0, 0, 0, 0x0037)
+
+    def move_window(event):
+        user32.ReleaseCapture()
+        point = (event.x_root & 0xffff) | ((event.y_root & 0xffff) << 16)
+        user32.PostMessageW(window_handle(), 0x00A1, 2, point)  # WM_NCLBUTTONDOWN, HTCAPTION
+
+    grip.bind("<ButtonPress-1>", move_window)
+    root.bind("<Map>", lambda event: root.after_idle(hide_caption) if event.widget is root else None)
     compact_button = ttk.Button(controls, text="▴  Compact", command=change_mode)
     compact_button.pack(side="left")
     for surface in (controls, toolbar):
@@ -377,6 +403,7 @@ def desktop():
             receive()
 
         refresh()
+        root.after_idle(hide_caption)
         root.mainloop()
 
 

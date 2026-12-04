@@ -18,7 +18,7 @@ To create a **Codex Monitor** shortcut on your desktop, run `.\Install-Shortcut.
 
 - Click **Busy**, **Running**, **Finished**, or **Awaiting feedback** to filter by activity. **Unread** combines with any of them. Project buttons, time ranges, and search narrow the list further.
 - Double-click a chat to open it in Codex. With **Always on top** enabled, opening a chat also collapses the dashboard.
-- Drag the window edge to resize. The **×** button saves the dimensions for full and compact views and exits the monitor.
+- Drag the dotted grip to move the window or an edge to resize. The **×** button saves the dimensions for full and compact views and exits the monitor.
 - Select a chat to mark it as read or archive it through the installed Codex app-server. Archiving retains the transcript.
 
 For a one-time terminal listing, run `python desktop.py --list`. For the optional local browser dashboard, run `python monitor.py` and open `http://127.0.0.1:47831/`. The native window uses neither a browser nor a background web service.

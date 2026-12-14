@@ -62,8 +62,10 @@ def desktop():
                 all(type(value) is int and 0 < value < 32768 for value in size)):
             size = default
         width, height = (max(low, value) for low, value in zip(minimum, size))
-        if mode == "compact":
+        if mode == "horizontal":
             height = minimum[1]
+        elif mode == "vertical":
+            width = minimum[0]
         root.minsize(*minimum)
         root.geometry(f"{width}x{height}")
 
@@ -71,7 +73,8 @@ def desktop():
     restore_size("full", (680, 360), (1080, 590))
     toolbar = ttk.Frame(root, padding=(12, 6))
     toolbar.pack(fill="x")
-    compact = tk.BooleanVar()
+    compact = tk.BooleanVar(value=sizes.get("mode") == "compact")
+    vertical = sizes.get("vertical_layout") is True
     # Store the pin separately so closing an older window cannot undo a later toggle.
     pin_file = settings_dir / "always-on-top.json"
     try:
@@ -106,8 +109,14 @@ def desktop():
         if root.state() == "normal":
             sizes[mode] = [root.winfo_width(), root.winfo_height()]
 
+    refresh_timer = None
+
     def close_window():
-        remember_size("compact" if compact.get() else "full")
+        if refresh_timer is not None:
+            root.after_cancel(refresh_timer)
+        sizes["mode"] = "compact" if compact.get() else "full"
+        sizes["vertical_layout"] = vertical
+        remember_size(compact_mode() if compact.get() else "full")
         try:
             settings_dir.mkdir(parents=True, exist_ok=True)
             tmp = settings_dir / f"window-{os.getpid()}.tmp"
@@ -120,26 +129,51 @@ def desktop():
     root.protocol("WM_DELETE_WINDOW", close_window)
     expanded_state = "normal"
 
-    def toggle_compact():
-        nonlocal expanded_state
-        compact_button.configure(text="▾  Expand" if compact.get() else "▴  Compact")
+    def compact_mode():
+        return "vertical" if vertical else "horizontal"
+
+    def fit_compact():
+        toolbar.update_idletasks()
+        minimum = toolbar.winfo_reqwidth(), toolbar.winfo_reqheight()
+        restore_size(compact_mode(), minimum, minimum)
+
+    def layout_toolbar():
+        stacked = compact.get() and vertical
+        toolbar.configure(padding=(3, 2) if compact.get() else (10, 5))
+        compact_button.configure(text="▾" if compact.get() else "▴")
         if compact.get():
-            remember_size("full")
-            expanded_state = root.state()
-            root.state("normal")
-            frame.pack_forget()
-            toolbar.configure(padding=(8, 2))
-            for button in counter_buttons.values():
-                button.configure(pady=1)
-            toolbar.update_idletasks()
-            minimum = (controls.winfo_reqwidth() + counters.winfo_reqwidth() + exit_button.winfo_reqwidth() + 32,
-                       max(controls.winfo_reqheight(), counters.winfo_reqheight(), exit_button.winfo_reqheight()) + 4)
-            restore_size("compact", minimum, minimum)
+            rotate_button.pack(side="left")
         else:
-            remember_size("compact")
-            toolbar.configure(padding=(12, 6))
-            for button in counter_buttons.values():
-                button.configure(pady=4)
+            rotate_button.pack_forget()
+        pin.grid(row=1 if stacked else 0, column=0 if stacked else 1,
+                 columnspan=4 if stacked else 1, padx=4, sticky="w")
+        counters.grid(row=2 if stacked else 0, column=0 if stacked else 2,
+                      columnspan=4 if stacked else 1, sticky="ew")
+        for button in counter_buttons.values():
+            button.configure(pady=1 if compact.get() else 4, padx=4 if compact.get() else 8)
+            button.pack_configure(side="top" if stacked else "left", expand=not compact.get(),
+                                  padx=0 if stacked else (0, 2), pady=(2, 0) if stacked else 0)
+        if compact.get():
+            fit_compact()
+
+    def rotate():
+        nonlocal vertical
+        remember_size(compact_mode())
+        vertical = not vertical
+        layout_toolbar()
+
+    def toggle_compact(restoring=False):
+        nonlocal expanded_state
+        if compact.get():
+            if not restoring:
+                remember_size("full")
+                expanded_state = root.state()
+                root.state("normal")
+            frame.pack_forget()
+            layout_toolbar()
+        else:
+            remember_size(compact_mode())
+            layout_toolbar()
             root.state("normal")
             frame.pack(fill="both", expand=True)
             restore_size("full", (680, 360), (1080, 590))
@@ -159,10 +193,10 @@ def desktop():
 
     controls = ttk.Frame(toolbar)
     controls.grid(row=0, column=0, sticky="w")
-    toolbar.columnconfigure(1, weight=1)
+    toolbar.columnconfigure(2, weight=1)
     grip = ttk.Label(controls, text="⠿", cursor="fleur", padding=(1, 2, 6, 2))
     grip.pack(side="left")
-    from ctypes import windll, wintypes
+    from ctypes import byref, windll, wintypes
 
     user32 = windll.user32
 
@@ -175,9 +209,15 @@ def desktop():
         style = user32.GetWindowLongW(handle, -16)
         caption = 0x00C00000  # WS_CAPTION
         if style & caption:
-            user32.SetWindowLongW(handle, -16, style & ~caption)
-            # Refresh the non-client frame, keeping position, size and z-order.
-            user32.SetWindowPos(handle, None, 0, 0, 0, 0, 0x0037)
+            # Preserve the requested client size when removing the native caption.
+            bounds = wintypes.RECT()
+            user32.GetClientRect(handle, byref(bounds))
+            style &= ~caption
+            extended_style = user32.GetWindowLongW(handle, -20)
+            user32.AdjustWindowRectEx(byref(bounds), style, False, extended_style)
+            user32.SetWindowLongW(handle, -16, style)
+            user32.SetWindowPos(handle, None, 0, 0, bounds.right - bounds.left,
+                                bounds.bottom - bounds.top, 0x0036)
 
     def move_window(event):
         user32.ReleaseCapture()
@@ -186,36 +226,76 @@ def desktop():
 
     grip.bind("<ButtonPress-1>", move_window)
     root.bind("<Map>", lambda event: root.after_idle(hide_caption) if event.widget is root else None)
-    compact_button = ttk.Button(controls, text="▴  Compact", command=change_mode)
+    def tooltip(widget, description):
+        popup = None
+        timer = None
+
+        def show():
+            nonlocal popup, timer
+            timer = None
+            popup = tk.Toplevel(root)
+            popup.withdraw()
+            popup.overrideredirect(True)
+            popup.attributes("-topmost", True)
+            text = description() if callable(description) else description
+            tk.Label(popup, text=text, bg="#20372f", fg="white", padx=8, pady=5).pack()
+            popup.update_idletasks()
+            x = min(widget.winfo_rootx(), root.winfo_screenwidth() - popup.winfo_reqwidth())
+            y = widget.winfo_rooty() + widget.winfo_height() + 4
+            if y + popup.winfo_reqheight() > root.winfo_screenheight():
+                y = widget.winfo_rooty() - popup.winfo_reqheight() - 4
+            popup.geometry(f"+{x}+{y}")
+            popup.deiconify()
+
+        def hide(event):
+            nonlocal timer, popup
+            if timer is not None:
+                root.after_cancel(timer)
+                timer = None
+            if popup is not None:
+                popup.destroy()
+                popup = None
+
+        def schedule(event):
+            nonlocal timer
+            hide(event)
+            timer = root.after(350, show)
+
+        widget.bind("<Enter>", schedule, add="+")
+        for event in ("<Leave>", "<ButtonPress>", "<Unmap>"):
+            widget.bind(event, hide, add="+")
+
+    compact_button = tk.Button(controls, text="▴", width=2, padx=0, pady=0, relief="flat",
+                               cursor="hand2", command=change_mode)
     compact_button.pack(side="left")
+    rotate_button = tk.Button(controls, text="↻", width=2, padx=0, pady=0, relief="flat",
+                              cursor="hand2", command=rotate)
+    tooltip(compact_button, lambda: "Expand dashboard" if compact.get() else "Collapse to compact view")
+    tooltip(rotate_button, lambda: "Switch to horizontal bar" if vertical else "Switch to vertical bar")
+    tooltip(grip, "Drag to move")
     for surface in (controls, toolbar):
         surface.bind("<Double-1>", lambda _: change_mode())
-    ttk.Checkbutton(controls, text="Always on top", variable=pinned,
-                    command=change_pin).pack(side="left", padx=12)
+    pin = ttk.Checkbutton(toolbar, text="On top", variable=pinned, command=change_pin)
+    tooltip(pin, "Always on top · Keep the monitor above other windows")
     counters = ttk.Frame(toolbar)
-    counters.grid(row=0, column=1, sticky="ew")
+    short_labels = {"busy": "Busy", "recent": "Run", "finished": "Done", "waiting": "Wait", "unread": "New"}
+    hints = {"busy": "Busy · A tool call is in progress", "recent": "Running · Recent turn activity",
+             "finished": "Finished · The latest turn completed", "waiting": "Awaiting feedback · Codex requested input",
+             "unread": "Unread · Chats with unread activity"}
     for key, (label, tint, ink) in palette.items():
         button = tk.Button(counters, text=label, fg=ink, bg=tint, activebackground=ink,
                            activeforeground="white", relief="flat", borderwidth=1,
                            padx=8, pady=4, cursor="hand2", command=lambda key=key: select_counter(key))
         button.pack(side="left", fill="x", expand=True, padx=(0, 3))
         counter_buttons[key] = button
+        tooltip(button, hints[key])
     exit_button = tk.Button(toolbar, name="exit", text="×", command=close_window,
                             font="TkHeadingFont", width=2, relief="flat", borderwidth=0,
                             cursor="hand2", activebackground="#a83535", activeforeground="white")
-    exit_button.grid(row=0, column=2, sticky="ne", padx=(4, 0))
-    wrapped = False
-
-    def fit_toolbar(event):
-        nonlocal wrapped
-        required = controls.winfo_reqwidth() + counters.winfo_reqwidth() + exit_button.winfo_reqwidth() + 30
-        narrow = event.width < required
-        if narrow != wrapped:
-            wrapped = narrow
-            counters.grid(row=int(narrow), column=0 if narrow else 1,
-                          columnspan=3 if narrow else 1, sticky="ew", pady=(3 if narrow else 0, 0))
-
-    toolbar.bind("<Configure>", fit_toolbar)
+    exit_button.grid(row=0, column=3, sticky="ne")
+    tooltip(exit_button, "Exit Codex Monitor")
+    if not compact.get():
+        layout_toolbar()
     frame = ttk.Frame(root, padding=12)
     frame.pack(fill="both", expand=True)
     frame.columnconfigure(1, weight=1)
@@ -296,10 +376,15 @@ def desktop():
             selected_filter = active_counter == key
             available = key != "unread" or receipt_available
             count = totals[key] if available else "—"
-            counter_buttons[key].configure(text=f"{label}  {count}", bg=ink if selected_filter else tint,
+            counter_buttons[key].configure(text=f"{short_labels[key]} {count}", bg=ink if selected_filter else tint,
                                            fg="white" if selected_filter else ink,
                                            relief="sunken" if selected_filter else "flat",
                                            state="normal" if available else "disabled")
+        if compact.get() and rotate_button.winfo_manager():
+            toolbar.update_idletasks()
+            minimum = toolbar.winfo_reqwidth(), toolbar.winfo_reqheight()
+            if root.minsize() != minimum:
+                root.minsize(*minimum)
         selected = tree.selection()
         offset = tree.yview()[0]
         matches = matching(rows, None, interval, search.get())
@@ -403,15 +488,22 @@ def desktop():
     tree.bind("<Return>", lambda _: open_chat(tree.focus()))
     draw()
     search.trace_add("write", draw)
-    entry.focus_set()
+    def finish_startup():
+        hide_caption()
+        if compact.get():
+            toggle_compact(restoring=True)
+            compact_button.focus_set()
+        else:
+            entry.focus_set()
 
     with ThreadPoolExecutor(max_workers=1) as pool:
         def refresh():
             future = pool.submit(snapshot)
 
             def receive():
+                nonlocal refresh_timer
                 if not future.done():
-                    root.after(100, receive)
+                    refresh_timer = root.after(100, receive)
                     return
                 try:
                     rows[:] = future.result()
@@ -421,12 +513,20 @@ def desktop():
                 except Exception as error:
                     root.title("Codex Monitor · Refresh failed")
                     status.set(f"Refresh failed · {error}")
-                root.after(5000, refresh)
+                refresh_timer = root.after(5000, refresh)
 
             receive()
 
         refresh()
-        root.after_idle(hide_caption)
+        def first_map(event):
+            if event.widget is root:
+                root.unbind("<Map>", startup_binding)
+                root.after_idle(finish_startup)
+
+        startup_binding = root.bind("<Map>", first_map, add="+")
+        if root.winfo_ismapped():
+            root.unbind("<Map>", startup_binding)
+            root.after_idle(finish_startup)
         root.mainloop()
 
 

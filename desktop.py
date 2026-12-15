@@ -268,18 +268,18 @@ def desktop():
 
     def window_icon(outward):
         icon = tk.PhotoImage(width=24, height=24)
-        ink = "#183d36"
-        # Leave the upper-right corner open for the diagonal arrow.
-        for edge in ((2, 6, 11, 8), (2, 6, 4, 22), (2, 20, 20, 22), (18, 13, 20, 22)):
-            icon.put(ink, to=edge)
+
+        def stroke(left, top, right, bottom):
+            if not outward:
+                left, top, right, bottom = 24 - right, 24 - bottom, 24 - left, 24 - top
+            icon.put("#183d36", to=(left, top, right, bottom))
+
+        for edge in ((2, 16, 11, 18), (2, 2, 4, 18), (2, 2, 20, 4), (18, 2, 20, 11)):
+            stroke(*edge)
         for x in range(9, 21):
-            icon.put(ink, to=(x, 23 - x, x + 3, 25 - x))
-        if outward:
-            icon.put(ink, to=(13, 2, 23, 4))
-            icon.put(ink, to=(21, 2, 23, 12))
-        else:
-            icon.put(ink, to=(9, 8, 11, 16))
-            icon.put(ink, to=(9, 14, 17, 16))
+            stroke(x, x - 1, x + 3, x + 1)
+        stroke(14, 20, 23, 22)
+        stroke(21, 13, 23, 22)
         return icon
 
     expand_icon = window_icon(True)

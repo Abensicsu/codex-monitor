@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import sqlite3
 import sys
 import time
@@ -7,7 +8,7 @@ import webbrowser
 from contextlib import closing
 from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from urllib.request import urlopen
 
 PORT = 47831
@@ -74,8 +75,49 @@ def read_tail(filename, stamp, size):
         return "busy", detail
     return phase, detail
 
+def workspace_path(value):
+    return PureWindowsPath(value.removeprefix("\\\\?\\"))
+
+
+@lru_cache(maxsize=1)
+def project_overrides(path, stamp):
+    state = json.loads(path.read_text(encoding="utf8"))
+    projects = state.get("local-projects", {})
+    assigned = {}
+    for ident, assignment in state.get("thread-project-assignments", {}).items():
+        project = projects.get(assignment.get("projectId"))
+        if project and project.get("name"):
+            assigned[ident] = project["name"]
+    return assigned, set(state.get("projectless-thread-ids", []))
+
+
+def resolve_project(ident, name, cwd, roots, assigned, standalone):
+    if name:
+        return name
+    if ident in standalone:
+        return None
+    if ident in assigned:
+        return assigned[ident]
+    if cwd:
+        folder = workspace_path(cwd)
+        for candidate in (folder, *folder.parents):
+            if candidate in roots:
+                return roots[candidate]
+            # Codex creates individual scratch folders under Documents/Codex/YYYY-MM-DD.
+            # Stop before a broad parent workspace can absorb those chats.
+            if (candidate.parent.name.casefold() == "codex"
+                    and re.fullmatch(r"\d{4}-\d{2}-\d{2}", candidate.name)):
+                break
+    return None
+
+
 def snapshot():
     with closing(sqlite3.connect((HOME / "state_5.sqlite").as_uri() + "?mode=ro", uri=True)) as db:
+        roots = {}
+        if db.execute("PRAGMA table_info(project_roots)").fetchone():
+            for path, name in db.execute("SELECT path, name FROM project_roots JOIN projects ON projects.id=project_id"):
+                if path and name:
+                    roots[workspace_path(path)] = name
         receipt_columns = {column[1] for column in db.execute("PRAGMA table_info(thread_read_receipts)")}
         supports_unread = {"thread_id", "first_unread_turn"} <= receipt_columns
         receipt_join = "LEFT JOIN thread_read_receipts r ON r.thread_id=t.id" if supports_unread else ""
@@ -95,6 +137,11 @@ def snapshot():
             WHERE t.archived=0 AND t.source IN ('cli','vscode','appServer')
             ORDER BY t.updated_at DESC
         """).fetchall()
+    state_file = HOME / ".codex-global-state.json"
+    try:
+        assigned, standalone = project_overrides(state_file, state_file.stat().st_mtime_ns)
+    except (OSError, ValueError, AttributeError, TypeError):
+        assigned, standalone = {}, set()
     cards = []
     for ident, title, project, cwd, filename, updated, unread, revision in rows:
         try:
@@ -105,7 +152,9 @@ def snapshot():
             phase, detail = "unknown", ""
         if phase in ("recent", "busy") and time.time() - updated > 600:
             phase = "quiet"
-        cards.append(dict(id=ident, title=(title or "Untitled chat")[:140], project=project or Path(cwd or "").name or "Personal",
+        name = resolve_project(ident, project, cwd, roots, assigned, standalone)
+        cards.append(dict(id=ident, title=(title or "Untitled chat")[:140],
+                          project=name or "Standalone", standalone=name is None,
                           phase=phase, detail=detail, updated=updated, read_revision=revision, unread=None if unread is None else bool(unread)))
     return sorted(cards, key=lambda card: card["updated"], reverse=True)
 

@@ -140,15 +140,16 @@ def desktop():
     def layout_toolbar():
         stacked = compact.get() and vertical
         toolbar.configure(padding=(3, 2) if compact.get() else (10, 5))
-        compact_button.configure(text="▾" if compact.get() else "▴")
+        compact_button.configure(image=expand_icon if compact.get() else collapse_icon)
+        rotate_button.configure(text="↔" if vertical else "↕")
         if compact.get():
             rotate_button.pack(side="left")
         else:
             rotate_button.pack_forget()
         pin.grid(row=1 if stacked else 0, column=0 if stacked else 1,
-                 columnspan=4 if stacked else 1, padx=4, sticky="w")
+                 columnspan=5 if stacked else 1, padx=4, sticky="w")
         counters.grid(row=2 if stacked else 0, column=0 if stacked else 2,
-                      columnspan=4 if stacked else 1, sticky="ew")
+                      columnspan=5 if stacked else 1, sticky="ew")
         for button in counter_buttons.values():
             button.configure(pady=1 if compact.get() else 4, padx=4 if compact.get() else 8)
             button.pack_configure(side="top" if stacked else "left", expand=not compact.get(),
@@ -265,10 +266,28 @@ def desktop():
         for event in ("<Leave>", "<ButtonPress>", "<Unmap>"):
             widget.bind(event, hide, add="+")
 
-    compact_button = tk.Button(controls, text="▴", width=2, padx=0, pady=0, relief="flat",
-                               cursor="hand2", command=change_mode)
-    compact_button.pack(side="left")
-    rotate_button = tk.Button(controls, text="↻", width=2, padx=0, pady=0, relief="flat",
+    def window_icon(outward):
+        icon = tk.PhotoImage(width=24, height=24)
+        ink = "#183d36"
+        # Leave the upper-right corner open for the diagonal arrow.
+        for edge in ((2, 6, 11, 8), (2, 6, 4, 22), (2, 20, 20, 22), (18, 13, 20, 22)):
+            icon.put(ink, to=edge)
+        for x in range(9, 21):
+            icon.put(ink, to=(x, 23 - x, x + 3, 25 - x))
+        if outward:
+            icon.put(ink, to=(13, 2, 23, 4))
+            icon.put(ink, to=(21, 2, 23, 12))
+        else:
+            icon.put(ink, to=(9, 8, 11, 16))
+            icon.put(ink, to=(9, 14, 17, 16))
+        return icon
+
+    expand_icon = window_icon(True)
+    collapse_icon = window_icon(False)
+    compact_button = tk.Button(toolbar, name="compact", image=collapse_icon, width=28, height=28,
+                               relief="flat", borderwidth=0, cursor="hand2", command=change_mode)
+    compact_button.grid(row=0, column=3, padx=(1, 3))
+    rotate_button = tk.Button(controls, name="rotate", text="↕", width=2, font=("Segoe UI Symbol", 13), padx=0, pady=0, relief="flat",
                               cursor="hand2", command=rotate)
     tooltip(compact_button, lambda: "Expand dashboard" if compact.get() else "Collapse to compact view")
     tooltip(rotate_button, lambda: "Switch to horizontal bar" if vertical else "Switch to vertical bar")
@@ -292,7 +311,7 @@ def desktop():
     exit_button = tk.Button(toolbar, name="exit", text="×", command=close_window,
                             font="TkHeadingFont", width=2, relief="flat", borderwidth=0,
                             cursor="hand2", activebackground="#a83535", activeforeground="white")
-    exit_button.grid(row=0, column=3, sticky="ne")
+    exit_button.grid(row=0, column=4, sticky="ne")
     tooltip(exit_button, "Exit Codex Monitor")
     if not compact.get():
         layout_toolbar()
@@ -334,7 +353,23 @@ def desktop():
         button = filter_button(times, name, lambda value=name: choose_time(value))
         button.pack(side="left", padx=(0, 4))
         time_buttons[name] = button
-    ttk.Label(frame, text="Projects").grid(row=2, column=0, sticky="w", pady=(0, 5))
+    scope = "All"
+    scope_bar = ttk.Frame(frame)
+    scope_bar.grid(row=2, column=0, sticky="ew", padx=(0, 10), pady=(0, 5))
+    scope_buttons = {}
+
+    def change_scope(value):
+        nonlocal scope
+        scope = value
+        choose_project(None)
+        canvas.yview_moveto(0)
+
+    for label in ("All", "Projects", "Standalone"):
+        button = filter_button(scope_bar, label, lambda value=label: change_scope(value))
+        button.configure(padx=3, pady=3, anchor="center")
+        button.pack(side="left", fill="x", expand=True, padx=(0, 2))
+        scope_buttons[label] = button
+
     sidebar = ttk.Frame(frame)
     sidebar.grid(row=3, column=0, sticky="ns", padx=(0, 10))
     canvas = tk.Canvas(sidebar, width=180, highlightthickness=0)
@@ -392,10 +427,19 @@ def desktop():
             matches = [row for row in matches if row.get("unread")]
         elif active_counter:
             matches = [row for row in matches if row["phase"] == active_counter]
-        counts = Counter(row["project"] for row in matches)
-        if project not in counts:
+        for label, button in scope_buttons.items():
+            highlight(button, scope == label)
+        if scope == "Projects":
+            matches = [row for row in matches if not row.get("standalone")]
+        elif scope == "Standalone":
+            matches = [row for row in matches if row.get("standalone")]
+        counts = Counter(row["project"] for row in matches if not row.get("standalone"))
+        labels = {"All": "All chats", "Projects": "All projects", "Standalone": "Standalone chats"}
+        options = {None: (labels[scope], len(matches))}
+        for name in sorted(counts, key=str.casefold):
+            options[name] = (name, counts[name])
+        if project not in options:
             project = None
-        options = [None, *sorted(counts, key=str.casefold)]
         for value in project_buttons.keys() - set(options):
             project_buttons.pop(value).destroy()
         for position, value in enumerate(options):
@@ -405,15 +449,16 @@ def desktop():
                 button.configure(wraplength=155, justify="left")
                 project_buttons[value] = button
             button = project_buttons[value]
-            label = "All projects" if value is None else value
-            count = len(matches) if value is None else counts[value]
+            label, count = options[value]
             button.configure(text=f"{label}  ({count})")
             button.grid(row=position, column=0, sticky="ew", pady=(0, 3))
             highlight(button, value == project)
         projects.columnconfigure(0, weight=1)
         for name, button in time_buttons.items():
             highlight(button, name == interval)
-        visible = [row for row in matches if project is None or row["project"] == project]
+        visible = matches
+        if project is not None:
+            visible = [row for row in matches if not row.get("standalone") and row["project"] == project]
         tree.delete(*tree.get_children())
         for row in visible:
             tree.insert("", "end", iid=row["id"], values=columns(row), tags=(row["phase"],))
